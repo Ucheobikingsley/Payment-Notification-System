@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  # MySQL Database
+  db:
+    image: mysql:8.0
+    container_name: payment_notifier_db
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: payment_notifier
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_PASSWORD: secret
+      MYSQL_USER: payment_notifier
+    ports:
+      - '3306:3306'
+    volumes:
+      - dbdata:/var/lib/mysql
+
+  # Redis for Queues and Caching
+  redis:
+    image: redis:alpine
+    container_name: payment_notifier_redis
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+
+volumes:
+  dbdata:
+    driver: local

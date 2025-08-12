@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Payment Notifier - Billing Dashboard</title>
+        <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+        <script src="https://unpkg.com/laravel-echo@1.15.3/dist/echo.iife.js"></script>
+        <script src="https://unpkg.com/pusher-js@8.4.0/dist/pusher.min.js"></script>
+        <script src="https://cdn.tailwindcss.com"></script>
+        <script>
+            tailwind.config = {
+                theme: {
+                    extend: {
+                        animation: {
+                            pulse: 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+                        },
+                    },
+                },
+            };
+        </script>
+    </head>
+    <body>
+        <div id="app">
+            <div class="min-h-screen bg-gray-50 py-8">
+                <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+                    <!-- Header -->
+                    <div class="mb-8">
+                        <h1 class="text-3xl font-bold text-gray-900">Billing Dashboard</h1>
+                        <p class="mt-2 text-gray-600">Real-time payment monitoring and processing</p>
+                    </div>
+
+                    <!-- Customer Selection -->
+                    <div class="mb-6">
+                        <label for="customer" class="mb-2 block text-sm font-medium text-gray-700"> Select Customer </label>
+                        <select
+                            id="customer"
+                            v-model="selectedCustomerId"
+                            @change="loadCustomerInfo"
+                            class="block w-full max-w-xs rounded-md border border-gray-300 px-3 py-2 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 focus:outline-none"
+                        >
+                            <option value="">Choose a customer...</option>
+                            <option v-for="customer in customers" :key="customer.id" :value="customer.id">
+                                {{ customer.name }} ({{ customer.email }})
+                            </option>
+                        </select>
+                    </div>
+
+                    <div class="grid grid-cols-1 gap-8 lg:grid-cols-2">
+                        <!-- Payment Balance Card -->
+                        <div class="rounded-lg bg-white p-6 shadow-md">
+                            <div class="mb-4 flex items-center justify-between">
+                                <h2 class="text-xl font-semibold text-gray-900">Payment Balance</h2>
+                                <div class="flex items-center space-x-2">
+                                    <div class="h-3 w-3 animate-pulse rounded-full bg-green-400"></div>
+                                    <span class="text-sm text-gray-500">Live</span>
+                                </div>
+                            </div>
+
+                            <div class="py-8 text-center">
+                                <div class="mb-2 text-4xl font-bold text-indigo-600">${{ formatCurrency(currentBalance) }}</div>
+                                <p class="text-gray-600">Current Balance</p>
+                            </div>
+
+                            <!-- Recent Transactions -->
+                            <div class="mt-6">
+                                <h3 class="mb-3 text-lg font-medium text-gray-900">Recent Transactions</h3>
+                                <div class="space-y-2">
+                                    <div
+                                        v-for="payment in recentPayments"
+                                        :key="payment.id"
+                                        class="flex items-center justify-between rounded-lg bg-gray-50 p-3"
+                                    >
+                                        <div>
+                                            <p class="font-medium text-gray-900">{{ payment.description || 'Payment' }}</p>
+                                            <p class="text-sm text-gray-500">{{ formatDate(payment.created_at) }}</p>
+                                        </div>
+                                        <div class="text-right">
+                                            <p class="font-medium text-gray-900">${{ formatCurrency(payment.amount) }}</p>
+                                            <span
+                                                :class="getStatusClass(payment.status)"
+                                                class="inline-flex rounded-full px-2 py-1 text-xs font-medium"
+                                            >
+                                                {{ payment.status }}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Payment Flow Card -->
+                        <div class="rounded-lg bg-white p-6 shadow-md">
+                            <h2 class="mb-4 text-xl font-semibold text-gray-900">Payment Flow</h2>
+
+                            <form @submit.prevent="initiatePayment" class="space-y-4">
+                                <div>
+                                    <label for="amount" class="mb-2 block text-sm font-medium text-gray-700"> Payment Amount </label>
+                                    <div class="relative">
+                                        <span class="absolute inset-y-0 left-0 flex items-center pl-3 text-gray-500"> $ </span>
+                                        <input
+                                            id="amount"
+                                            v-model="paymentAmount"
+                                            type="number"
+                                            step="0.01"
+                                            min="0.01"
+                                            required
+                                            class="block w-full rounded-md border border-gray-300 py-2 pr-3 pl-8 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 focus:outline-none"
+                                            placeholder="0.00"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label for="description" class="mb-2 block text-sm font-medium text-gray-700"> Description (Optional) </label>
+                                    <input
+                                        id="description"
+                                        v-model="paymentDescription"
+                                        type="text"
+                                        class="block w-full rounded-md border border-gray-300 px-3 py-2 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 focus:outline-none"
+                                        placeholder="Payment description..."
+                                    />
+                                </div>
+
+                                <button
+                                    type="submit"
+                                    :disabled="!selectedCustomerId || !paymentAmount || isProcessing"
+                                    class="w-full rounded-md bg-indigo-600 px-4 py-2 text-white hover:bg-indigo-700 focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                    <span v-if="isProcessing">Processing...</span>
+                                    <span v-else>Initiate Payment</span>
+                                </button>
+                            </form>
+
+                            <!-- Payment Status -->
+                            <div v-if="currentPayment" class="mt-6 rounded-lg bg-gray-50 p-4">
+                                <h3 class="mb-2 font-medium text-gray-900">Payment Status</h3>
+                                <div class="space-y-2">
+                                    <div class="flex justify-between">
+                                        <span class="text-gray-600">Transaction ID:</span>
+                                        <span class="font-mono text-sm">{{ currentPayment.transaction_id }}</span>
+                                    </div>
+                                    <div class="flex justify-between">
+                                        <span class="text-gray-600">Amount:</span>
+                                        <span class="font-medium">${{ formatCurrency(currentPayment.amount) }}</span>
+                                    </div>
+                                    <div class="flex justify-between">
+                                        <span class="text-gray-600">Status:</span>
+                                        <span
+                                            :class="getStatusClass(currentPayment.status)"
+                                            class="inline-flex rounded-full px-2 py-1 text-xs font-medium"
+                                        >
+                                            {{ currentPayment.status }}
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Notifications -->
+                            <div v-if="notifications.length > 0" class="mt-6 space-y-2">
+                                <div
+                                    v-for="notification in notifications"
+                                    :key="notification.id"
+                                    :class="getNotificationClass(notification.type)"
+                                    class="rounded-lg p-3 text-sm"
+                                >
+                                    {{ notification.message }}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <script>
+            const { createApp, ref, onMounted, onUnmounted } = Vue;
+
+            createApp({
+                setup() {
+                    const customers = ref([]);
+                    const selectedCustomerId = ref('');
+                    const currentBalance = ref(0);
+                    const recentPayments = ref([]);
+                    const paymentAmount = ref('');
+                    const paymentDescription = ref('');
+                    const isProcessing = ref(false);
+                    const currentPayment = ref(null);
+                    const notifications = ref([]);
+                    let echo = null;
+
+                    // Load customers
+                    const loadCustomers = async () => {
+                        try {
+                            const response = await fetch('/api/customers');
+                            customers.value = await response.json();
+                        } catch (error) {
+                            console.error('Error loading customers:', error);
+                        }
+                    };
+
+                    // Load customer info
+                    const loadCustomerInfo = async () => {
+                        if (!selectedCustomerId.value) return;
+
+                        try {
+                            const response = await fetch(`/api/payments/customer-info?customer_id=${selectedCustomerId.value}`);
+                            const data = await response.json();
+
+                            currentBalance.value = data.customer.balance;
+                            recentPayments.value = data.payments;
+
+                            // Subscribe to customer's private channel
+                            subscribeToCustomerChannel(selectedCustomerId.value);
+                        } catch (error) {
+                            console.error('Error loading customer info:', error);
+                            addNotification('error', 'Failed to load customer information');
+                        }
+                    };
+
+                    // Subscribe to customer's WebSocket channel
+                    const subscribeToCustomerChannel = (customerId) => {
+                        if (echo) {
+                            echo.leave(`customer.${customerId}`);
+                        }
+
+                        // For demo purposes, we'll simulate WebSocket updates
+                        // In production, you would use Laravel Echo with Reverb
+                        console.log(`Subscribed to customer.${customerId} channel`);
+                    };
+
+                    // Handle payment status updates from WebSocket
+                    const handlePaymentStatusUpdate = (data) => {
+                        // Update balance
+                        currentBalance.value = data.balance;
+
+                        // Update payment status
+                        if (currentPayment.value && currentPayment.value.id === data.payment_id) {
+                            currentPayment.value.status = data.new_status;
+                        }
+
+                        // Add notification
+                        const statusText = data.new_status.charAt(0).toUpperCase() + data.new_status.slice(1);
+                        addNotification(data.new_status === 'successful' ? 'success' : 'info', `Payment ${statusText}: $${data.amount}`);
+
+                        // Reload customer info to get updated payment history
+                        loadCustomerInfo();
+                    };
+
+                    // Initiate payment
+                    const initiatePayment = async () => {
+                        if (!selectedCustomerId.value || !paymentAmount.value) return;
+
+                        isProcessing.value = true;
+
+                        try {
+                            const response = await fetch('/api/payments/process', {
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    Accept: 'application/json',
+                                },
+                                body: JSON.stringify({
+                                    customer_id: selectedCustomerId.value,
+                                    amount: parseFloat(paymentAmount.value),
+                                    description: paymentDescription.value,
+                                }),
+                            });
+
+                            const data = await response.json();
+
+                            if (response.ok) {
+                                currentPayment.value = data.payment;
+                                addNotification('success', 'Payment initiated successfully');
+
+                                // Clear form
+                                paymentAmount.value = '';
+                                paymentDescription.value = '';
+
+                                // Simulate payment processing
+                                setTimeout(() => {
+                                    simulatePaymentResult(data.payment);
+                                }, 1000);
+                            } else {
+                                addNotification('error', data.message || 'Payment initiation failed');
+                            }
+                        } catch (error) {
+                            console.error('Error initiating payment:', error);
+                            addNotification('error', 'Failed to initiate payment');
+                        } finally {
+                            isProcessing.value = false;
+                        }
+                    };
+
+                    // Simulate payment result for demo
+                    const simulatePaymentResult = (payment) => {
+                        const isSuccess = Math.random() < 0.8; // 80% success rate
+                        const newStatus = isSuccess ? 'successful' : 'failed';
+
+                        // Update payment status
+                        currentPayment.value.status = newStatus;
+
+                        // Simulate WebSocket update
+                        const updateData = {
+                            payment_id: payment.id,
+                            customer_id: selectedCustomerId.value,
+                            amount: payment.amount,
+                            old_status: 'pending',
+                            new_status: newStatus,
+                            balance: isSuccess ? currentBalance.value + payment.amount : currentBalance.value,
+                            timestamp: new Date().toISOString(),
+                        };
+
+                        handlePaymentStatusUpdate(updateData);
+                    };
+
+                    // Add notification
+                    const addNotification = (type, message) => {
+                        const id = Date.now();
+                        notifications.value.push({ id, type, message });
+
+                        // Remove notification after 5 seconds
+                        setTimeout(() => {
+                            notifications.value = notifications.value.filter((n) => n.id !== id);
+                        }, 5000);
+                    };
+
+                    // Utility functions
+                    const formatCurrency = (amount) => {
+                        return parseFloat(amount).toFixed(2);
+                    };
+
+                    const formatDate = (dateString) => {
+                        return new Date(dateString).toLocaleDateString();
+                    };
+
+                    const getStatusClass = (status) => {
+                        const classes = {
+                            pending: 'bg-yellow-100 text-yellow-800',
+                            successful: 'bg-green-100 text-green-800',
+                            failed: 'bg-red-100 text-red-800',
+                            refunded: 'bg-blue-100 text-blue-800',
+                        };
+                        return classes[status] || 'bg-gray-100 text-gray-800';
+                    };
+
+                    const getNotificationClass = (type) => {
+                        const classes = {
+                            success: 'bg-green-100 text-green-800',
+                            error: 'bg-red-100 text-red-800',
+                            info: 'bg-blue-100 text-blue-800',
+                        };
+                        return classes[type] || 'bg-gray-100 text-gray-800';
+                    };
+
+                    // Lifecycle hooks
+                    onMounted(() => {
+                        loadCustomers();
+                    });
+
+                    onUnmounted(() => {
+                        if (echo) {
+                            echo.disconnect();
+                        }
+                    });
+
+                    return {
+                        customers,
+                        selectedCustomerId,
+                        currentBalance,
+                        recentPayments,
+                        paymentAmount,
+                        paymentDescription,
+                        isProcessing,
+                        currentPayment,
+                        notifications,
+                        loadCustomerInfo,
+                        initiatePayment,
+                        formatCurrency,
+                        formatDate,
+                        getStatusClass,
+                        getNotificationClass,
+                    };
+                },
+            }).mount('#app');
+        </script>
+    </body>
+</html>
